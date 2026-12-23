@@ -19,6 +19,25 @@ const SILVER: Color32 = Color32::from_rgb(222, 224, 230);
 const MUTED: Color32 = Color32::from_rgb(110, 113, 124);
 const GREEN: Color32 = Color32::from_rgb(143, 196, 164);
 
+const BOLD: &str = "bold";
+
+fn bold(size: f32) -> FontId {
+    FontId::new(size, egui::FontFamily::Name(BOLD.into()))
+}
+
+// Smooth rounded fonts (both SIL OFL): Varela Round for text, M PLUS Rounded 1c Bold for headings
+fn setup_fonts(ctx: &egui::Context) {
+    let mut f = egui::FontDefinitions::default();
+    f.font_data.insert("rounded".into(), egui::FontData::from_static(include_bytes!("../assets/fonts/Rounded-Regular.ttf")));
+    f.font_data.insert("rounded-bold".into(), egui::FontData::from_static(include_bytes!("../assets/fonts/Rounded-Bold.ttf")));
+    let prop = f.families.entry(egui::FontFamily::Proportional).or_default();
+    prop.insert(0, "rounded".into());
+    let mut heavy = vec!["rounded-bold".to_string()];
+    heavy.extend(prop.clone());
+    f.families.insert(egui::FontFamily::Name(BOLD.into()), heavy);
+    ctx.set_fonts(f);
+}
+
 #[derive(PartialEq, Clone, Copy)]
 enum Tab { Home, Discord, Roblox }
 
@@ -73,6 +92,8 @@ struct App {
     login_error: String,
     switched: f64,
     art: [[egui::TextureHandle; 2]; 2],
+    blur: [egui::TextureHandle; 2],
+    underline: Option<(f32, f32)>,
     sel: usize,
     prev: usize,
     picked: f64,
@@ -84,6 +105,17 @@ fn texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> egui::TextureHandle
     let size = [img.width() as usize, img.height() as usize];
     let color = egui::ColorImage::from_rgba_unmultiplied(size, &img);
     ctx.load_texture(name, color, egui::TextureOptions::LINEAR)
+}
+
+// Small, heavily blurred copy of a background, used behind the navbar
+fn blurred(ctx: &egui::Context, name: &str, bytes: &[u8]) -> egui::TextureHandle {
+    let img = image::load_from_memory(bytes).expect("bg").to_rgba8();
+    let w = 256;
+    let h = (img.height() * w / img.width()).max(1);
+    let small = image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle);
+    let soft = image::imageops::blur(&small, 6.0);
+    let size = [soft.width() as usize, soft.height() as usize];
+    ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied(size, &soft), egui::TextureOptions::LINEAR)
 }
 
 fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
@@ -108,7 +140,16 @@ impl App {
         v.widgets.inactive.weak_bg_fill = Color32::from_rgb(26, 26, 32);
         v.widgets.inactive.bg_fill = Color32::from_rgb(40, 40, 48);
         cc.egui_ctx.set_visuals(v);
+        setup_fonts(&cc.egui_ctx);
         cc.egui_ctx.style_mut(|s| {
+            use egui::{FontFamily::Proportional, TextStyle::*};
+            s.text_styles = [
+                (Heading, bold(26.0)),
+                (Body, FontId::new(15.0, Proportional)),
+                (Button, FontId::new(15.0, Proportional)),
+                (Small, FontId::new(12.0, Proportional)),
+                (Monospace, FontId::new(14.0, egui::FontFamily::Monospace)),
+            ].into();
             s.spacing.item_spacing = vec2(10.0, 10.0);
             s.animation_time = 0.18;
             s.spacing.button_padding = vec2(14.0, 7.0);
@@ -130,6 +171,11 @@ impl App {
                 [texture(&cc.egui_ctx, "rb", include_bytes!("../assets/roblox_bg.jpg")), texture(&cc.egui_ctx, "rc", include_bytes!("../assets/roblox_card.jpg"))],
                 [texture(&cc.egui_ctx, "db", include_bytes!("../assets/discord_bg.jpg")), texture(&cc.egui_ctx, "dc", include_bytes!("../assets/discord_card.jpg"))],
             ],
+            blur: [
+                blurred(&cc.egui_ctx, "rbb", include_bytes!("../assets/roblox_bg.jpg")),
+                blurred(&cc.egui_ctx, "dbb", include_bytes!("../assets/discord_bg.jpg")),
+            ],
+            underline: None,
             sel: 0,
             prev: 0,
             picked: -1.0,
@@ -158,25 +204,52 @@ impl App {
         let size = self.mark.size_vec2();
         let logo_rect = Rect::from_min_size(pos2(r.left() + 18.0, y - 13.0), vec2(26.0 * size.x / size.y, 26.0));
         egui::Image::new(&self.mark).paint_at(ui, logo_rect);
-        ui.painter().text(pos2(logo_rect.right() + 10.0, y), Align2::LEFT_CENTER, "WHY148", FontId::proportional(20.0), SILVER);
+        ui.painter().text(pos2(logo_rect.right() + 10.0, y), Align2::LEFT_CENTER, "WHY148", bold(19.0), Color32::WHITE);
 
-        // centred tabs with a sliding pill
+        // centred tabs; a single underline glides to the active one
         let tabs = [(Tab::Home, "Home"), (Tab::Discord, "Discord"), (Tab::Roblox, "Roblox")];
-        let (w, left) = (104.0, r.center().x - 156.0);
+        let font = FontId::new(15.0, egui::FontFamily::Proportional);
+        let text_w: Vec<f32> = tabs.iter().map(|t| ui.painter().layout_no_wrap(t.1.into(), font.clone(), Color32::WHITE).size().x).collect();
+        let (pad, gap) = (22.0, 8.0);
+        let total = text_w.iter().map(|w| w + pad * 2.0).sum::<f32>() + gap * 2.0;
+        let mut left = r.center().x - total / 2.0;
+        let ty = y - 2.0;
         let index = tabs.iter().position(|t| t.0 == self.tab).unwrap_or(0);
-        let x = ctx.animate_value_with_time(egui::Id::new("pill"), index as f32 * w, 0.22);
-        let pill = Rect::from_min_size(pos2(left + x + 3.0, y - 17.0), vec2(w - 6.0, 34.0));
-        ui.painter().rect(pill, 10.0, Color32::from_rgb(28, 28, 35), Stroke::new(1.0_f32, EDGE));
+        let mut target = (0.0, 0.0);
         for (n, (tab, name)) in tabs.into_iter().enumerate() {
-            let rect = Rect::from_min_size(pos2(left + n as f32 * w, y - 17.0), vec2(w, 34.0));
-            let resp = ui.interact(rect, egui::Id::new(name), Sense::click());
-            let lit = ctx.animate_bool(resp.id, resp.hovered() || self.tab == tab);
-            let color = mix(MUTED, Color32::WHITE, lit);
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, name, FontId::proportional(14.0), color);
+            let slot_w = text_w[n] + pad * 2.0;
+            let rect = Rect::from_min_size(pos2(left, y - 20.0), vec2(slot_w, 40.0));
+            if n == index {
+                target = (rect.center().x, text_w[n] + 6.0);
+            }
+            let resp = ui.interact(rect, egui::Id::new(name), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let hov = ctx.animate_bool(resp.id.with("h"), resp.hovered());
+            let act = ctx.animate_bool(resp.id.with("a"), self.tab == tab);
+            let color = mix(mix(MUTED, SILVER, hov), Color32::WHITE, act);
+            ui.painter().text(pos2(rect.center().x, ty), Align2::CENTER_CENTER, name, font.clone(), color);
+            if act < 0.01 && hov > 0.01 {
+                let faint = Rect::from_center_size(pos2(rect.center().x, ty + 16.0), vec2(text_w[n] + 6.0, 2.0));
+                ui.painter().rect_filled(faint, 1.0, Color32::from_white_alpha((48.0 * hov) as u8));
+            }
             if resp.clicked() {
                 self.go(&ctx, tab);
             }
+            left += slot_w + gap;
         }
+        // ease toward the active tab (exponential smoothing, so changing course mid-slide stays smooth)
+        let k = 1.0 - (-ctx.input(|i| i.stable_dt).min(0.05) * 14.0).exp();
+        let (cx, cw) = match self.underline {
+            None => target,
+            Some((x, w)) => (x + (target.0 - x) * k, w + (target.1 - w) * k),
+        };
+        let settled = (target.0 - cx).abs() < 0.2 && (target.1 - cw).abs() < 0.2;
+        self.underline = Some(if settled { target } else { (cx, cw) });
+        if !settled {
+            ctx.request_repaint();
+        }
+        let line = Rect::from_center_size(pos2(cx, ty + 16.0), vec2(cw, 2.5));
+        ui.painter().rect_filled(line.expand2(vec2(7.0, 3.0)), 5.0, Color32::from_white_alpha(22));
+        ui.painter().rect_filled(line, 1.5, Color32::WHITE);
 
         for (n, kind) in [Icon::Close, Icon::Max, Icon::Min].into_iter().enumerate() {
             let c = pos2(r.right() - 26.0 - n as f32 * 36.0, y);
@@ -245,14 +318,14 @@ impl App {
         let titles = ["Roblox", "Discord"];
         let x = r.left() + 36.0;
         let y = r.top() + 170.0;
-        ui.painter().text(pos2(x, y), Align2::LEFT_CENTER, titles[self.sel], FontId::proportional(52.0), Color32::WHITE);
+        ui.painter().text(pos2(x, y), Align2::LEFT_CENTER, titles[self.sel], bold(52.0), Color32::WHITE);
         let line = match &self.user {
             Some((name, _, _)) => format!("why148 client \u{00B7} signed in as {name}"),
             None if self.login.is_some() => "Looking for your Discord account".into(),
             None => self.login_error.clone(),
         };
-        ui.painter().text(pos2(x, y + 44.0), Align2::LEFT_CENTER, line, FontId::proportional(14.0), SILVER);
-        let launch = egui::Button::new(RichText::new("Launch").color(Color32::BLACK).strong()).fill(Color32::WHITE).rounding(9.0);
+        ui.painter().text(pos2(x, y + 44.0), Align2::LEFT_CENTER, line, FontId::new(15.0, egui::FontFamily::Proportional), SILVER);
+        let launch = egui::Button::new(RichText::new("Launch").color(Color32::BLACK).font(bold(15.0))).fill(Color32::WHITE).rounding(9.0);
         if ui.put(Rect::from_min_size(pos2(x, y + 66.0), vec2(104.0, 38.0)), launch).clicked() {
             let uri = ["roblox://", "discord://"][self.sel];
             let _ = std::process::Command::new("explorer").arg(uri).spawn();
@@ -281,7 +354,7 @@ impl App {
             let on = ctx.animate_bool(resp.id.with("on"), self.sel == n);
             ui.painter().rect_stroke(rect, 14.0, Stroke::new(2.0_f32, mix(EDGE, Color32::WHITE, on)));
             let label = rect.left_bottom() + vec2(14.0, -18.0);
-            let font = FontId::proportional(18.0);
+            let font = bold(18.0);
             ui.painter().text(label + vec2(1.0, 2.0), Align2::LEFT_CENTER, titles[n], font.clone(), Color32::BLACK);
             ui.painter().text(label, Align2::LEFT_CENTER, titles[n], font, Color32::WHITE);
             if resp.clicked() && self.sel != n {
@@ -396,14 +469,28 @@ impl eframe::App for App {
             egui::Image::new(old).uv(cover(old, r, 1.0)).rounding(round).paint_at(ui, r);
             let new = &self.art[self.sel][0];
             egui::Image::new(new).uv(cover(new, r, 1.06 - 0.06 * ease)).rounding(round).tint(Color32::from_white_alpha((ease * 255.0) as u8)).paint_at(ui, r);
+            // frosted glass: a blurred copy of the same picture behind the navbar
+            let bar = Rect::from_min_size(r.min, vec2(r.width(), 64.0));
+            let top = Rounding { nw: round, ne: round, sw: 0.0, se: 0.0 };
+            let strip = |tex: &egui::TextureHandle, zoom: f32| {
+                let uv = cover(tex, r, zoom);
+                Rect::from_min_size(uv.min, vec2(uv.width(), uv.height() * bar.height() / r.height()))
+            };
+            let (b_old, b_new) = (&self.blur[self.prev], &self.blur[self.sel]);
+            egui::Image::new(b_old).uv(strip(b_old, 1.0)).rounding(top).paint_at(ui, bar);
+            egui::Image::new(b_new).uv(strip(b_new, 1.06 - 0.06 * ease)).rounding(top).tint(Color32::from_white_alpha((ease * 255.0) as u8)).paint_at(ui, bar);
+
             let dim = ctx.animate_bool(egui::Id::new("dim"), self.tab != Tab::Home);
             ui.painter().rect_filled(r, round, Color32::from_black_alpha((dim * 232.0) as u8));
+            ui.painter().rect_filled(bar, top, Color32::from_black_alpha(92));
+            ui.painter().rect_filled(bar, top, Color32::from_white_alpha(9));
+            ui.painter().line_segment([bar.left_bottom(), bar.right_bottom()], Stroke::new(1.0_f32, Color32::from_white_alpha(20)));
+            ui.painter().rect_stroke(r, round, Stroke::new(1.0_f32, Color32::from_white_alpha(14)));
 
             let page_t = ((now - self.switched) as f32 / 0.25).clamp(0.0, 1.0);
             if t < 1.0 || page_t < 1.0 {
                 ctx.request_repaint();
             }
-            let bar = Rect::from_min_size(r.min, vec2(r.width(), 64.0));
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(bar), |ui| self.title_bar(ui));
 
             let body = Rect::from_min_max(pos2(r.left() + 28.0, bar.bottom() + 12.0), r.max - vec2(28.0, 24.0));
