@@ -44,29 +44,21 @@ pub fn panel(painter: &Painter, rect: Rect, radius: f32, lift: f32) {
     painter.rect_stroke(rect, radius, line, StrokeKind::Inside);
 }
 
-/// Round profile picture, or the first letter while there is none.
+/// Square profile picture, or the first letter while there is none.
 pub fn avatar(painter: &Painter, rect: Rect, picture: Option<&TextureHandle>, name: &str) {
-    let radius = rect.width() / 2.0;
     match picture {
         Some(t) => {
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-            painter.add(
-                egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(t.id(), uv),
-            );
+            painter.image(t.id(), rect, uv, Color32::WHITE);
         }
         None => {
-            painter.circle_filled(rect.center(), radius, Color32::from_gray(58));
+            painter.rect_filled(rect, 0.0, Color32::from_gray(48));
             let letter = name.chars().next().unwrap_or('?').to_uppercase().to_string();
-            painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                letter,
-                egui::FontId::proportional(radius),
-                Color32::WHITE,
-            );
+            let font = egui::FontId::proportional(rect.width() / 2.0);
+            painter.text(rect.center(), egui::Align2::CENTER_CENTER, letter, font, Color32::WHITE);
         }
     }
-    painter.circle_stroke(rect.center(), radius, Stroke::new(1.0_f32, Color32::from_white_alpha(50)));
+    painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, Color32::from_white_alpha(60)), StrokeKind::Outside);
 }
 
 fn paint(w: usize, h: usize) -> ColorImage {
