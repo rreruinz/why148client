@@ -24,6 +24,8 @@ const BG: Color32 = Color32::from_rgb(18, 18, 21);
 const MUTED: Color32 = Color32::from_rgb(178, 178, 188);
 const GREEN: Color32 = Color32::from_rgb(74, 222, 128);
 const AMBER: Color32 = Color32::from_rgb(235, 180, 80);
+const RED: Color32 = Color32::from_rgb(248, 113, 113);
+const OFF: Color32 = Color32::from_rgb(78, 78, 86);
 const SIDE: f32 = 232.0;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -400,7 +402,7 @@ impl App {
         let target = tabs.iter().position(|(t, _)| *t == self.tab).unwrap_or(0);
         let offset = 52.0 * target as f32;
         let y = ctx.animate_value_with_time(egui::Id::new("tab-slide"), offset, 0.18);
-        ui.painter().rect_filled(row(0).translate(vec2(0.0, y)), 12.0, Color32::from_white_alpha(20));
+        ui.painter().rect_filled(row(0).translate(vec2(0.0, y)), 0.0, Color32::from_white_alpha(20));
 
         for (i, (tab, name)) in tabs.into_iter().enumerate() {
             let rect = row(i);
@@ -408,7 +410,7 @@ impl App {
             let hover = ctx.animate_bool_with_time(resp.id, resp.hovered(), 0.18);
             let active = self.tab == tab;
             if !active {
-                ui.painter().rect_filled(rect, 12.0, Color32::from_white_alpha((hover * 9.0) as u8));
+                ui.painter().rect_filled(rect, 0.0, Color32::from_white_alpha((hover * 9.0) as u8));
             }
             let color = if active || resp.hovered() { Color32::WHITE } else { MUTED };
             let icon = pos2(rect.left() + 24.0, rect.center().y);
@@ -423,13 +425,13 @@ impl App {
         let card = Rect::from_min_max(pos2(side.left() + 10.0, side.bottom() - 76.0), side.max - vec2(10.0, 10.0));
         let resp = ui.interact(card, ui.id().with("me"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let hover = ctx.animate_bool_with_time(resp.id, resp.hovered(), 0.18);
-        gfx::panel(ui.painter(), card, 14.0, hover);
+        gfx::panel(ui.painter(), card, 0.0, hover);
         let pic = Rect::from_center_size(pos2(card.left() + 32.0, card.center().y), vec2(42.0, 42.0));
         let (display, username, id) = self.who().unwrap_or(("Guest".into(), String::new(), String::new()));
         gfx::avatar(ui.painter(), pic, self.avatars.get(&id), &display);
         let (status, color) = self.status();
-        ui.painter().circle_filled(pic.right_bottom() - vec2(6.0, 6.0), 6.5, BG);
-        ui.painter().circle_filled(pic.right_bottom() - vec2(6.0, 6.0), 4.5, color);
+        ui.painter().rect_filled(Rect::from_center_size(pic.right_bottom(), vec2(13.0, 13.0)), 0.0, BG);
+        ui.painter().rect_filled(Rect::from_center_size(pic.right_bottom(), vec2(9.0, 9.0)), 0.0, color);
         let text = ui.painter().with_clip_rect(card.shrink2(vec2(10.0, 0.0)));
         let x = pic.right() + 11.0;
         text.text(pos2(x, card.center().y - 9.0), Align2::LEFT_CENTER, &display, self.font(14.0), Color32::WHITE);
@@ -463,68 +465,140 @@ impl App {
         } else {
             Color32::from_gray(38 + (hover * 16.0) as u8)
         };
-        ui.painter().rect_filled(rect, 12.0, fill);
+        ui.painter().rect_filled(rect, 0.0, fill);
         ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);
         resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
     }
 
-    /// The small startup panel. Only whitelisted accounts get past it.
+    /// A flat square button that fills the given space.
+    fn block(&self, ui: &Ui, rect: Rect, text: &str, primary: bool) -> bool {
+        let resp = ui.interact(rect, ui.id().with(text), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let (fill, ink) = match (primary, resp.hovered()) {
+            (true, false) => (Color32::from_gray(232), BG),
+            (true, true) => (Color32::WHITE, BG),
+            (false, false) => (Color32::from_gray(36), Color32::WHITE),
+            (false, true) => (Color32::from_gray(56), Color32::WHITE),
+        };
+        ui.painter().rect_filled(rect, 0.0, fill);
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, self.font(15.0), ink);
+        resp.clicked()
+    }
+
+    /// The login window. Only whitelisted accounts get past it.
     fn gate(&mut self, ui: &mut Ui, area: Rect) {
         let ctx = ui.ctx().clone();
-        let card = Rect::from_center_size(area.center() + vec2(0.0, 12.0), vec2(420.0, 440.0));
-        gfx::panel(ui.painter(), card, 18.0, 0.0);
+        let card = Rect::from_center_size(area.center() + vec2(0.0, 10.0), vec2(780.0, 390.0));
         let name = self.discord.as_ref().map(|u| u.username.clone())
             .or_else(|| self.profile.as_ref().map(|p| p.username.clone()));
         let id = self.who().map(|w| w.2).unwrap_or_default();
+
+        // the three steps: (label, value, colour)
+        let account = match (self.looked, &self.discord) {
+            (false, _) => ("Looking", AMBER),
+            (true, Some(_)) => ("Detected", GREEN),
+            (true, None) => ("Open Discord", RED),
+        };
+        let mut code = None;
+        let verify = match &self.login {
+            Login::Starting => ("Contacting website".to_string(), AMBER),
+            Login::Waiting(c) => {
+                code = Some(c.clone());
+                (format!("Approve code {c}"), AMBER)
+            }
+            Login::In { .. } => ("Verified".into(), GREEN),
+            Login::Out if self.denied => ("Verified".into(), GREEN),
+            Login::Out => ("Not verified".into(), OFF),
+        };
+        let access = match &self.login {
+            _ if self.denied => ("Not whitelisted", RED),
+            Login::In { access: Some(Access::Ok), .. } => ("Whitelisted", GREEN),
+            Login::In { .. } => self.status(),
+            _ => ("Waiting", OFF),
+        };
+
+        let p = ui.painter();
+        p.rect_filled(card, 0.0, Color32::from_rgba_unmultiplied(14, 14, 17, 245));
+        p.rect_stroke(card, 0.0, Stroke::new(2.0_f32, Color32::from_gray(62)), egui::StrokeKind::Outside);
+
+        // header bar
+        let head = Rect::from_min_size(card.min, vec2(card.width(), 58.0));
+        p.rect_filled(head, 0.0, Color32::from_gray(28));
+        p.rect_filled(Rect::from_min_size(head.left_bottom(), vec2(card.width(), 2.0)), 0.0, Color32::from_gray(200));
+        let size = self.logo.size_vec2();
+        let logo = Rect::from_min_size(head.min + vec2(20.0, 17.0), size * (24.0 / size.y));
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        p.image(self.logo.id(), logo, uv, Color32::WHITE);
+        let version = concat!("Client ", env!("CARGO_PKG_VERSION"));
+        p.text(head.right_center() - vec2(20.0, 0.0), Align2::RIGHT_CENTER, version, self.font(13.0), MUTED);
+
+        // left column: your account
+        let left = Rect::from_min_max(pos2(card.left(), head.bottom() + 2.0), pos2(card.left() + 250.0, card.bottom()));
+        p.rect_filled(left, 0.0, Color32::from_gray(21));
+        let pic = Rect::from_min_size(pos2(left.center().x - 70.0, left.top() + 40.0), vec2(140.0, 140.0));
+        gfx::avatar(p, pic, self.avatars.get(&id), name.as_deref().unwrap_or("?"));
+        let clip = p.with_clip_rect(left.shrink(10.0));
+        let x = left.center().x;
+        let shown = name.as_deref().unwrap_or("No account");
+        clip.text(pos2(x, pic.bottom() + 30.0), Align2::CENTER_CENTER, shown, self.font(19.0), Color32::WHITE);
+        clip.text(pos2(x, pic.bottom() + 54.0), Align2::CENTER_CENTER, &id, FontId::monospace(12.0), MUTED);
+
+        // right column: welcome and steps
+        let (l, r) = (left.right() + 24.0, card.right() - 24.0);
+        let welcome = match &name {
+            Some(n) => format!("Welcome {n}, to why148 client"),
+            None => "Welcome to why148 client".into(),
+        };
+        let title = p.layout(welcome, self.font(21.0), Color32::WHITE, r - l);
+        p.galley(pos2(l, head.bottom() + 24.0), title, Color32::WHITE);
+
+        let steps = [
+            ("Discord account", account.0.to_string(), account.1),
+            ("Verification", verify.0, verify.1),
+            ("Whitelist", access.0.to_string(), access.1),
+        ];
+        for (i, (label, value, color)) in steps.into_iter().enumerate() {
+            let row = Rect::from_min_size(pos2(l, head.bottom() + 90.0 + 50.0 * i as f32), vec2(r - l, 44.0));
+            p.rect_filled(row, 0.0, Color32::from_gray(28));
+            p.rect_filled(Rect::from_min_size(row.min, vec2(5.0, row.height())), 0.0, color);
+            p.text(row.left_center() + vec2(20.0, 0.0), Align2::LEFT_CENTER, label, self.font(14.0), Color32::WHITE);
+            let ink = if color == OFF { MUTED } else { color };
+            p.text(row.right_center() - vec2(14.0, 0.0), Align2::RIGHT_CENTER, value, self.font(14.0), ink);
+        }
+        p.with_clip_rect(card).text(pos2(l, card.bottom() - 82.0), Align2::LEFT_CENTER, &self.error, FontId::proportional(12.0), AMBER);
+
+        // bottom: whatever you can do right now
+        let full = Rect::from_min_max(pos2(l, card.bottom() - 68.0), pos2(r, card.bottom() - 20.0));
+        let half = vec2((full.width() - 8.0) / 2.0, full.height());
+        let first = Rect::from_min_size(full.min, half);
+        let second = Rect::from_min_size(pos2(first.right() + 8.0, full.top()), half);
+        let ready = matches!(self.login, Login::In { access: Some(Access::Ok), .. });
         let (mut enter, mut retry) = (false, false);
-
-        ui.scope_builder(egui::UiBuilder::new().max_rect(card.shrink(28.0)), |ui| {
-            ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
-            ui.vertical_centered(|ui| {
-                let size = self.logo.size_vec2();
-                ui.image((self.logo.id(), size * (170.0 / size.x)));
-                ui.add_space(8.0);
-                let (pic, _) = ui.allocate_exact_size(vec2(68.0, 68.0), Sense::hover());
-                gfx::avatar(ui.painter(), pic, self.avatars.get(&id), name.as_deref().unwrap_or("?"));
-                let welcome = match &name {
-                    Some(n) => format!("Welcome {n}, to why148 client"),
-                    None => "Welcome to why148 client".into(),
-                };
-                ui.label(egui::RichText::new(welcome).font(self.font(19.0)).color(Color32::WHITE));
-                let found = match (self.looked, &self.discord) {
-                    (false, _) => "Looking for Discord...",
-                    (true, Some(_)) => "Discord account detected",
-                    (true, None) => "Discord not detected. Open the Discord app.",
-                };
-                ui.colored_label(MUTED, found);
-
-                let (status, color) = match &self.login {
-                    _ if self.denied => ("Not whitelisted", Color32::from_rgb(248, 113, 113)),
-                    Login::In { .. } => self.status(),
-                    Login::Starting => ("Checking access...", MUTED),
-                    Login::Waiting(_) => ("One time check: press Approve in your browser", AMBER),
-                    Login::Out => ("", MUTED),
-                };
-                ui.label(egui::RichText::new(status).font(self.font(15.0)).color(color));
-                if !self.error.is_empty() {
-                    ui.colored_label(AMBER, &self.error);
-                }
-
-                match &self.login {
-                    Login::In { access: Some(Access::Ok), .. } => enter = self.button(ui, "Enter", true),
-                    Login::Waiting(code) => {
-                        ui.label(egui::RichText::new(code).font(self.font(24.0)).color(Color32::WHITE));
-                        if self.button(ui, "Open page again", false) {
-                            let _ = open::that(site::approve_url(code));
-                        }
-                    }
-                    Login::Out if self.looked => retry = self.button(ui, "Check again", false),
-                    _ => {
-                        ui.add(egui::Spinner::new().size(24.0).color(Color32::WHITE));
-                    }
-                }
-            });
-        });
+        if ready {
+            enter = self.block(ui, full, "Enter client", true) || ctx.input(|i| i.key_pressed(egui::Key::Enter));
+        } else if let Some(code) = code {
+            if self.block(ui, first, "Open browser again", true) {
+                let _ = open::that(site::approve_url(&code));
+            }
+            if self.block(ui, second, "Copy Discord command", false) {
+                ctx.copy_text(format!("/connect code:{code}"));
+            }
+        } else if self.denied {
+            retry = self.block(ui, first, "Check again", true);
+            if self.block(ui, second, "Copy my ID", false) {
+                ctx.copy_text(id.clone());
+            }
+        } else if self.looked && matches!(self.login, Login::Out) {
+            retry = self.block(ui, full, "Try again", true);
+        } else {
+            // blocky loading bar
+            let lit = (ctx.input(|i| i.time) * 14.0) as usize % 24;
+            let w = full.width() / 24.0;
+            for i in 0..24 {
+                let cell = Rect::from_min_size(pos2(full.left() + w * i as f32, full.center().y - 7.0), vec2(w - 3.0, 14.0));
+                let near = (lit + 24 - i) % 24 < 5;
+                ui.painter().rect_filled(cell, 0.0, if near { Color32::from_gray(220) } else { Color32::from_gray(38) });
+            }
+        }
 
         if enter {
             self.entered = true;
@@ -556,7 +630,7 @@ impl App {
         ui.add_space(14.0);
         let width = ui.available_width().min(500.0);
         let (card, _) = ui.allocate_exact_size(vec2(width, 236.0), Sense::hover());
-        gfx::panel(ui.painter(), card, 16.0, 0.0);
+        gfx::panel(ui.painter(), card, 0.0, 0.0);
 
         let (display, username, id) = self.who().unwrap_or(("Not signed in".into(), String::new(), String::new()));
         let pic = Rect::from_min_size(card.min + vec2(24.0, 24.0), vec2(88.0, 88.0));
@@ -568,7 +642,7 @@ impl App {
             p.text(pos2(x, pic.top() + 47.0), Align2::LEFT_CENTER, format!("@{username}"), FontId::proportional(15.0), MUTED);
         }
         let (status, color) = self.status();
-        p.circle_filled(pos2(x + 4.0, pic.top() + 72.0), 4.0, color);
+        p.rect_filled(Rect::from_center_size(pos2(x + 4.0, pic.top() + 72.0), vec2(8.0, 8.0)), 0.0, color);
         p.text(pos2(x + 15.0, pic.top() + 72.0), Align2::LEFT_CENTER, status, self.font(13.0), color);
         p.hline(card.left() + 24.0..=card.right() - 24.0, card.top() + 132.0, Stroke::new(1.0_f32, Color32::from_white_alpha(24)));
 
