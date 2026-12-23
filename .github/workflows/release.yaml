@@ -1,0 +1,17 @@
+name: Build and release
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release
+      - run: gh release create "build-${{ github.run_number }}" target/release/why148-client.exe --title "why148 client build ${{ github.run_number }}" --notes "Windows exe" --target "${{ github.sha }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
